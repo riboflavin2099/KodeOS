@@ -14,6 +14,7 @@
 
 #include "gbc_core.h"
 #include "gbc_display.h"
+#include "gbc_mix.h"
 
 /** @brief Guest frames to time. */
 #define RUN_FRAMES  180U
@@ -25,10 +26,68 @@
 /** @brief Sink for resampled audio. The device has its own in gbc_audio.c. */
 static uint32_t s_audio = 0U;
 
+/** @brief Largest absolute sample the sink was given. */
+static int32_t s_peak = 0;
+
 void gbc_audio_write(const int16_t *frames, size_t n)
 {
-    (void)frames;
+    size_t i = 0U;
+
     s_audio += (uint32_t)n;
+    if ( NULL == frames )
+    {
+        return;
+    }
+    for ( i = 0U; n > i; i++ )
+    {
+        int32_t const sample = (int32_t)frames[i];
+        int32_t const mag = (0 > sample) ? -sample : sample;
+
+        if ( mag > s_peak )
+        {
+            s_peak = mag;
+        }
+    }
+}
+
+/**
+ * @brief The resampler emits samples and does not zero a loud input.
+ * @return 0 when the check passed.
+ */
+static int check_mix(void)
+{
+    int16_t const stereo[4] = { 2000, 2000, -2000, -2000 };
+    int16_t mono[8];
+    uint32_t n = 0U;
+    uint32_t i = 0U;
+    int ok = 0;
+
+    gbc_mix_reset();
+    n = gbc_mix_push(stereo, 2U, mono, 8U);
+    if ( (2U > n) || (4U < n) )
+    {
+        fprintf(stderr, "mix produced %u samples\n", (unsigned)n);
+        ok = 1;
+    }
+    else
+    {
+        bool heard = false;
+
+        for ( i = 0U; n > i; i++ )
+        {
+            if ( 0 != mono[i] )
+            {
+                heard = true;
+            }
+        }
+        if ( !heard )
+        {
+            fprintf(stderr, "mix output was silence\n");
+            ok = 1;
+        }
+    }
+    gbc_mix_reset();
+    return ok;
 }
 
 /**
@@ -187,6 +246,13 @@ int main(int argc, char **argv)
         free(earlier);
         return 1;
     }
+    if ( 0 != check_mix() )
+    {
+        free(rom);
+        free(lcd);
+        free(earlier);
+        return 1;
+    }
     gbc_core_set_clock(1700000000);
     if ( !gbc_core_open(rom, rom_len, NULL, 0U) )
     {
@@ -216,9 +282,13 @@ int main(int argc, char **argv)
            (unsigned)stats.frames, (unsigned)stats.avg_us,
            (unsigned)stats.worst_us, (unsigned)stats.last_us,
            (unsigned)stats.audio_frames);
-    printf("host sink samples %u\n", (unsigned)s_audio);
+    printf("host sink samples %u peak %d\n", (unsigned)s_audio, (int)s_peak);
     printf("caveat: host microseconds do not predict ESP32-P4 frame time\n");
-    if ( 0U == stats.frames )
+    if ( (100000U > s_audio) || (200000U < s_audio) )
+    {
+        fprintf(stderr, "audio samples %u outside 100000..200000\n", (unsigned)s_audio);
+    }
+    else if ( 0U == stats.frames )
     {
         fprintf(stderr, "no frames\n");
     }

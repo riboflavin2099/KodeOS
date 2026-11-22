@@ -92,7 +92,9 @@ Every 120 presented frames the frame task logs, at info, one line from core 1:
 gbc.frame: emu last N us avg N us worst N us loop N us drops N frames N audio N psram lcd N gb N rom N ram N
 ```
 
-`emu` is `gb_run_frame_dualfetch` plus the resampler, in microseconds. `loop` is that plus the panel flip. `drops` counts presents the panel did not accept. `psram` is 1 when that pointer is in external RAM. The speaker mix runs; playback stays off until `GBC_SPEAKER` is set, because opening the codec stream belongs to AO_Audio. Cart RAM is written back about every 300 guest frames.
+`emu` is `gb_run_frame_dualfetch` plus the resampler, in microseconds. `loop` is that plus the panel flip. `drops` counts presents the panel did not accept. `speaker_drop` counts resampled frames that did not fit the codec ring. `psram` is 1 when that pointer is in external RAM. Cart RAM is written back about every 300 guest frames.
+
+Sound comes out of the speaker once `gbc.audio: speaker stream open` is in the log. The app asks for volume 80 (0 is quiet, 100 is the speaker's cap) and leaves mute off. Over the cable console, `audio field=vol value=80` changes the volume and `audio field=out_mute value=1` mutes. The amplifier enable is a pin on the C5. This app does not start Wi-Fi; it resets the C5 and leaves it running so that pin goes high. The first part of a second can be quiet while that boot finishes. `scroll.gb` itself is silent. A game ROM is what makes noise.
 
 `idf.py -p PORT monitor` shows `gbc.ao` and `gbc.frame`. The frame task logs every 120 presents.
 
@@ -117,17 +119,16 @@ gbc.frame: emu last N us avg N us worst N us loop N us drops N frames N audio N 
 
 ## Roadmap
 
-Walnut is linked. `gb_run_frame_dualfetch` runs when a ROM is open, `lcd_draw_line` writes RGB565, the joypad is the existing pad, and minigb_apu is resampled to 48 kHz mono. What is left:
+Walnut is linked. `gb_run_frame_dualfetch` runs when a ROM is open, `lcd_draw_line` writes RGB565, the joypad is the existing pad, and minigb_apu is resampled to 48 kHz mono and written to the codec stream. What is left:
 
-1. Flash with `idf.py -p PORT flash` and read the `gbc.frame` line. The budget is about 16.8 ms. If a double-speed CGB scene misses it, try the other Walnut DMA macro, then binjgb. Do not switch to gnuboy unless its licence is GPL-2.0-or-later or the copyright holders relicense.
-2. Open the speaker stream from AO_Audio and pass the mono frames to `kdrv_es8311_stream_write` from the frame task. Set `GBC_SPEAKER` to 1 only after that open exists.
-3. Page the ROM list with `kode_file_list_from()`. The save job already runs about every 300 frames; also save on the way home.
-4. Run dmg-acid2 and cgb-acid2 once their licences have been read. Do not commit a commercial ROM.
-5. Split the app out as above and open the kode-apps pull request. Raise `PROJECT_VER` for every version that pull request publishes. Capture a 410×502 screenshot for rule D9.
+1. Flash with `idf.py -p PORT flash` and read the `gbc.frame` line. The budget is about 16.8 ms. If a double-speed CGB scene misses it, try the other Walnut DMA macro, then binjgb. Do not switch to gnuboy unless its licence is GPL-2.0-or-later or the copyright holders relicense. Confirm a game ROM is audible after `speaker stream open`.
+2. Page the ROM list with `kode_file_list_from()`. The save job already runs about every 300 frames; also save on the way home.
+3. Run dmg-acid2 and cgb-acid2 once their licences have been read. Do not commit a commercial ROM.
+4. Split the app out as above and open the kode-apps pull request. Raise `PROJECT_VER` for every version that pull request publishes. Capture a 410×502 screenshot for rule D9.
 
 ## Known gaps
 
-- The speaker mix runs and is dropped. `GBC_SPEAKER` stays 0 until AO_Audio opens the 48 kHz stream.
+- `scroll.gb` does not play a tone. Speaker checkout needs a game ROM you supply.
 - Only the first page of `sd/gbc` is scanned.
 - `ram_budget.txt` is unchecked against a link. The `gb_s` context (about 50 KB) and the LCD buffer are allocated, not static.
 - No screenshot from a Dot. Rule D9 needs one.

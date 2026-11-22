@@ -5,6 +5,7 @@
  */
 #include "app_ao.h"
 
+#include "gbc_audio.h"
 #include "gbc_core.h"
 #include "gbc_frame.h"
 #include "gbc_rom.h"
@@ -146,6 +147,18 @@ static QState AppAo_initial(AppAo * const me, void const * const par)
             KLOG_W(TAG, "the worker took no job (status %d)", (int)rc);
         }
     }
+    /* The open is answered in AppAo_running. Frames written before that are dropped. */
+    rc = kode_sys_audio_volume(GBC_AUDIO_VOLUME);
+    if ( KODE_OK != rc )
+    {
+        KLOG_W(TAG, "volume %u was not taken (status %d)",
+               (unsigned)GBC_AUDIO_VOLUME, (int)rc);
+    }
+    rc = kode_sys_audio_stream_open(&me->super);
+    if ( KODE_OK != rc )
+    {
+        KLOG_W(TAG, "speaker stream was not asked (status %d)", (int)rc);
+    }
     if ( !gbc_frame_start() )
     {
         KLOG_E(TAG, "no frame task");
@@ -195,6 +208,19 @@ static QState AppAo_running(AppAo * const me, QEvt const * const e)
                 {
                     me->save_busy = true;
                 }
+            }
+            status = Q_HANDLED();
+            break;
+        }
+        case AUDIO_STREAM_OPEN_RSP_SIG:
+        {
+            AudioDoneEvt const * const done = Q_EVT_CAST(AudioDoneEvt);
+
+            gbc_audio_on_stream((kode_status_t)done->rc);
+            if ( KODE_OK == (kode_status_t)done->rc )
+            {
+                KLOG_I(TAG, "volume %u, mute off; console: audio field=vol value=N",
+                       (unsigned)GBC_AUDIO_VOLUME);
             }
             status = Q_HANDLED();
             break;

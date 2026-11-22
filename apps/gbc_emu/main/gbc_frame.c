@@ -113,11 +113,12 @@ static void frame_task(void *arg)
                 ram_psram = 1U;
             }
             KLOG_I(TAG,
-                   "emu last %u us avg %u us worst %u us loop %u us drops %u frames %u audio %u psram lcd %u gb %u rom %u ram %u",
+                   "emu last %u us avg %u us worst %u us loop %u us drops %u frames %u audio %u speaker_drop %u psram lcd %u gb %u rom %u ram %u",
                    (unsigned)stats.last_us, (unsigned)stats.avg_us,
                    (unsigned)stats.worst_us, (unsigned)loop_us,
                    (unsigned)dropped, (unsigned)frames,
                    (unsigned)stats.audio_frames,
+                   (unsigned)gbc_audio_dropped(),
                    lcd_psram, gb_psram, rom_psram, ram_psram);
         }
     }
