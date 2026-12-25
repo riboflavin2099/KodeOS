@@ -28,6 +28,18 @@ extern "C" {
 void gbc_mix_reset(void);
 
 /**
+ * @brief The leftover phase, for a savestate.
+ * @return The accumulator in units of the input rate.
+ */
+uint32_t gbc_mix_acc(void);
+
+/**
+ * @brief Restore the leftover phase from a savestate.
+ * @param acc The value gbc_mix_acc() returned.
+ */
+void gbc_mix_set_acc(uint32_t acc);
+
+/**
  * @brief Resample one block.
  *
  * Zero-order hold. The phase carries across calls so frames join.

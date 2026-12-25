@@ -3,6 +3,8 @@ idf_component_register(
         "app_main.c"
         "app_ao.c"
         "gbc_header.c"
+        "gbc_list.c"
+        "gbc_menu.c"
         "gbc_rom.c"
         "gbc_save.c"
         "gbc_input.c"

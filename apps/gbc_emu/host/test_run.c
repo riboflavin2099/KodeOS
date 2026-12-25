@@ -302,8 +302,46 @@ int main(int argc, char **argv)
     }
     else
     {
-        rc = 0;
-        printf("OK run\n");
+        uint32_t const need = gbc_core_state_bytes();
+        uint8_t *blob = (uint8_t *)malloc(need);
+        uint8_t *expect = (uint8_t *)malloc((size_t)GBC_LCD_W * GBC_LCD_H * sizeof(uint16_t));
+        uint32_t wrote = 0U;
+        uint32_t k = 0U;
+
+        if ( (NULL == blob) || (NULL == expect) || (0U == need)
+            || !gbc_core_state_save(blob, need, &wrote) || (wrote != need) )
+        {
+            fprintf(stderr, "savestate save failed\n");
+        }
+        else
+        {
+            gbc_core_draw(lcd, NULL, rom, rom_len);
+            memcpy(expect, lcd, (size_t)GBC_LCD_W * GBC_LCD_H * sizeof(uint16_t));
+            for ( k = 0U; 20U > k; k++ )
+            {
+                gbc_core_draw(lcd, NULL, rom, rom_len);
+            }
+            if ( !gbc_core_state_load(blob, wrote) )
+            {
+                fprintf(stderr, "savestate load failed\n");
+            }
+            else
+            {
+                gbc_core_draw(lcd, NULL, rom, rom_len);
+                if ( 0 != memcmp(expect, lcd, (size_t)GBC_LCD_W * GBC_LCD_H * sizeof(uint16_t)) )
+                {
+                    fprintf(stderr, "savestate round-trip frame mismatch\n");
+                }
+                else
+                {
+                    rc = 0;
+                    printf("OK run\n");
+                    printf("OK savestate %u bytes\n", (unsigned)wrote);
+                }
+            }
+        }
+        free(blob);
+        free(expect);
     }
     free(rom);
     free(lcd);

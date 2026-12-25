@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /**
  * @file gbc_rom.h
- * @brief Load one cartridge image from the microSD card into PSRAM.
+ * @brief Scan sd/gbc, load one cartridge into PSRAM, and release it.
  */
 #ifndef GBC_ROM_H_
 #define GBC_ROM_H_
 
 #include <stdint.h>
 
+#include "gbc_list.h"
 #include "kode_defs.h"
 
 #ifdef __cplusplus
@@ -22,25 +23,61 @@ extern "C" {
 /* ---- Calls ---- */
 
 /**
- * @brief The worker job: mount nothing itself, list sd/gbc, load the first ROM.
+ * @brief The worker job: page through sd/gbc and publish every ROM name.
  *
- * A missing card or an empty folder is KODE_OK with value 0. The frame task
- * keeps drawing the idle picture. Blocks on the file calls, so it belongs
- * on the worker and not in an Active Object step.
+ * A missing card or an empty folder is KODE_OK with value 0. Blocks on the
+ * file calls, so it belongs on the worker.
  *
- * @param arg   Unused. The worker passes whatever was submitted.
- * @param value Receives the ROM size in bytes, or 0 when nothing was loaded.
- * @return KODE_OK when the card was read, including when it held no ROM;
- *         KODE_NO_RESOURCES when the image does not fit in PSRAM;
- *         KODE_ERROR when a read failed after a file was chosen.
+ * @param arg   Unused.
+ * @param value Receives the number of ROMs kept.
+ * @return KODE_OK when the card was read, including when it held no ROM.
  */
-kode_status_t gbc_rom_boot_job(void *arg, uint32_t *value);
+kode_status_t gbc_rom_scan_job(void *arg, uint32_t *value);
 
 /**
- * @brief The published image, if the boot job has finished loading one.
+ * @brief The worker job: load the ROM whose name was set with gbc_rom_ask().
  *
- * The pointer stays valid for the life of the app. Call after an acquire
- * of the flag this function takes; the bytes are then stable.
+ * @param arg   Unused. The name comes from gbc_rom_ask().
+ * @param value Receives the ROM size in bytes, or 0 when nothing was loaded.
+ * @return KODE_OK when the image is published; an error otherwise.
+ */
+kode_status_t gbc_rom_load_job(void *arg, uint32_t *value);
+
+/**
+ * @brief The worker job: drop the published image and free its PSRAM.
+ *
+ * Call after the battery save has been written. The frame task must stop
+ * reading the ROM first: this unpublishes, then frees.
+ *
+ * @param arg   Unused.
+ * @param value Receives 0.
+ * @return KODE_OK.
+ */
+kode_status_t gbc_rom_unload_job(void *arg, uint32_t *value);
+
+/**
+ * @brief Remember which file the next load job should open.
+ * @param name File name, not a path. Copied.
+ */
+void gbc_rom_ask(const char *name);
+
+/**
+ * @brief Copy the published catalogue into picker, keeping no cursor.
+ *
+ * Call after the scan job has finished. The picker cursor is reset.
+ *
+ * @param picker Filled. NULL is ignored.
+ */
+void gbc_rom_catalog(gbc_picker_t *picker);
+
+/**
+ * @brief True once a scan job has published a catalogue, including an empty one.
+ * @return The flag.
+ */
+bool gbc_rom_scanned(void);
+
+/**
+ * @brief The published image, if a load job has finished.
  *
  * @param len Receives the size. May be NULL.
  * @return The image, or NULL when none is published.

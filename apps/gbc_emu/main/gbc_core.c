@@ -116,6 +116,16 @@ static uint64_t              s_sum_us = 0U;
 static uint32_t              s_audio_frames = 0U;
 static uint32_t              s_phase = 0U;
 static const uint8_t        *s_rom = NULL;
+static uint32_t              s_speed = 1U;
+
+/** @brief Savestate magic, little-endian "GBC1". */
+#define GBC_STATE_MAGIC  0x31434247U
+
+/** @brief Savestate format this build writes. */
+#define GBC_STATE_VERSION  1U
+
+/** @brief Bytes of the savestate header in front of the blobs. */
+#define GBC_STATE_HDR  44U
 
 /** @brief DMG shades, light to dark, as RGB565. */
 static const uint16_t s_shade[4] = {
@@ -373,6 +383,77 @@ static void close_core(void)
     memset(&s_priv, 0, sizeof(s_priv));
 }
 
+/**
+ * @brief Point Walnut at this file's callbacks after an open or a load.
+ */
+static void bind_callbacks(void)
+{
+    if ( NULL == s_gb )
+    {
+        return;
+    }
+    s_gb->gb_rom_read = &rom_read;
+    s_gb->gb_rom_read_16bit = &rom_read16;
+    s_gb->gb_rom_read_32bit = &rom_read32;
+    s_gb->gb_cart_ram_read = &ram_read;
+    s_gb->gb_cart_ram_write = &ram_write;
+    s_gb->gb_error = &on_error;
+    s_gb->gb_serial_tx = NULL;
+    s_gb->gb_serial_rx = NULL;
+    s_gb->gb_bootrom_read = NULL;
+    s_gb->display.lcd_draw_line = &on_line;
+    s_gb->direct.priv = &s_priv;
+    s_priv.gb = s_gb;
+}
+
+/**
+ * @brief Write a little-endian u32.
+ */
+static void put_u32(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)(value & 0xFFU);
+    out[1] = (uint8_t)((value >> 8) & 0xFFU);
+    out[2] = (uint8_t)((value >> 16) & 0xFFU);
+    out[3] = (uint8_t)((value >> 24) & 0xFFU);
+}
+
+/**
+ * @brief Read a little-endian u32.
+ */
+static uint32_t get_u32(const uint8_t *in)
+{
+    return (uint32_t)in[0]
+           | ((uint32_t)in[1] << 8)
+           | ((uint32_t)in[2] << 16)
+           | ((uint32_t)in[3] << 24);
+}
+
+/**
+ * @brief Additive checksum of the cartridge header bytes.
+ */
+static uint32_t rom_stamp(void)
+{
+    uint32_t sum = 0U;
+    uint32_t n = 0U;
+    uint32_t i = 0U;
+
+    if ( (NULL == s_priv.rom) || (0U == s_priv.rom_len) )
+    {
+        return 0U;
+    }
+    n = s_priv.rom_len;
+    if ( n > 0x150U )
+    {
+        n = 0x150U;
+    }
+    for ( i = 0U; n > i; i++ )
+    {
+        sum += (uint32_t)s_priv.rom[i];
+        sum = (sum << 1) | (sum >> 31);
+    }
+    return sum;
+}
+
 void gbc_core_set_clock(int64_t unix_sec)
 {
     s_unix_sec = unix_sec;
@@ -436,6 +517,7 @@ bool gbc_core_open(const uint8_t *rom, uint32_t rom_len,
             gb_set_rtc(s_gb, &broken);
         }
     }
+    bind_callbacks();
     s_rom = rom;
     s_ready = true;
     ok = true;
@@ -453,9 +535,12 @@ bool gbc_core_open(const uint8_t *rom, uint32_t rom_len,
 }
 
 /**
- * @brief One guest frame and its audio.
+ * @brief One guest frame. Audio is mixed only when sink is true.
+ * @param pad   The controls.
+ * @param lcd   The frame buffer.
+ * @param sink  true to resample and write the speaker.
  */
-static void run_one(const gbc_pad_t *pad, uint16_t *lcd)
+static void run_one(const gbc_pad_t *pad, uint16_t *lcd, bool sink)
 {
     uint32_t const t0 = gbc_now_us();
     uint32_t dt = 0U;
@@ -465,11 +550,14 @@ static void run_one(const gbc_pad_t *pad, uint16_t *lcd)
     s_gb->direct.joypad = joy_of(pad);
     gb_run_frame_dualfetch(s_gb);
     minigb_apu_audio_callback(s_apu, s_stereo);
-    mixed = gbc_mix_push(s_stereo, (uint32_t)AUDIO_SAMPLES, s_mono, 2048U);
-    if ( 0U < mixed )
+    if ( sink )
     {
-        gbc_audio_write(s_mono, (size_t)mixed);
-        s_audio_frames += mixed;
+        mixed = gbc_mix_push(s_stereo, (uint32_t)AUDIO_SAMPLES, s_mono, 2048U);
+        if ( 0U < mixed )
+        {
+            gbc_audio_write(s_mono, (size_t)mixed);
+            s_audio_frames += mixed;
+        }
     }
     dt = gbc_now_us() - t0;
     s_last_us = dt;
@@ -513,7 +601,21 @@ void gbc_core_draw(uint16_t *lcd, const gbc_pad_t *pad,
             return;
         }
     }
-    run_one(pad, lcd);
+    {
+        uint32_t n = s_speed;
+        uint32_t i = 0U;
+
+        if ( (1U != n) && (2U != n) && (4U != n) )
+        {
+            n = 1U;
+        }
+        for ( i = 0U; n > i; i++ )
+        {
+            /* Extra frames of a fast-forward still run. Only the last one
+             * writes the speaker, so the codec stays at real time. */
+            run_one(pad, lcd, ((n - 1U) == i));
+        }
+    }
 }
 
 void gbc_core_stats(gbc_core_stats_t *out)
@@ -582,4 +684,152 @@ int64_t gbc_core_clock(void)
         clock = s_unix_sec + (int64_t)(s_frames / 60U);
     }
     return clock;
+}
+
+void gbc_core_close(void)
+{
+    close_core();
+    s_failed = false;
+}
+
+bool gbc_core_running(void)
+{
+    return s_ready;
+}
+
+void gbc_core_set_speed(uint32_t speed)
+{
+    if ( (2U == speed) || (4U == speed) )
+    {
+        s_speed = speed;
+    }
+    else
+    {
+        s_speed = 1U;
+    }
+}
+
+uint32_t gbc_core_speed(void)
+{
+    return s_speed;
+}
+
+uint32_t gbc_core_frames(void)
+{
+    return s_frames;
+}
+
+uint32_t gbc_core_state_bytes(void)
+{
+    uint32_t bytes = 0U;
+
+    if ( s_ready )
+    {
+        bytes = GBC_STATE_HDR + (uint32_t)sizeof(struct gb_s)
+                + (uint32_t)sizeof(struct minigb_apu_ctx) + s_priv.ram_len;
+    }
+    return bytes;
+}
+
+bool gbc_core_state_save(uint8_t *out, uint32_t cap, uint32_t *written)
+{
+    uint32_t const need = gbc_core_state_bytes();
+    struct gb_s *snap = NULL;
+    uint32_t off = 0U;
+    bool ok = false;
+
+    if ( NULL != written )
+    {
+        *written = 0U;
+    }
+    if ( !s_ready || (NULL == out) || (need > cap) || (0U == need) )
+    {
+        return false;
+    }
+    snap = (struct gb_s *)gbc_alloc(sizeof(struct gb_s));
+    if ( NULL == snap )
+    {
+        return false;
+    }
+    memcpy(snap, s_gb, sizeof(*snap));
+    snap->gb_rom_read = NULL;
+    snap->gb_rom_read_16bit = NULL;
+    snap->gb_rom_read_32bit = NULL;
+    snap->gb_cart_ram_read = NULL;
+    snap->gb_cart_ram_write = NULL;
+    snap->gb_error = NULL;
+    snap->gb_serial_tx = NULL;
+    snap->gb_serial_rx = NULL;
+    snap->gb_bootrom_read = NULL;
+    snap->display.lcd_draw_line = NULL;
+    snap->direct.priv = NULL;
+    put_u32(&out[0], GBC_STATE_MAGIC);
+    put_u32(&out[4], GBC_STATE_VERSION);
+    put_u32(&out[8], s_priv.rom_len);
+    put_u32(&out[12], s_priv.ram_len);
+    put_u32(&out[16], (uint32_t)sizeof(struct gb_s));
+    put_u32(&out[20], (uint32_t)sizeof(struct minigb_apu_ctx));
+    put_u32(&out[24], (uint32_t)s_unix_sec);
+    put_u32(&out[28], (uint32_t)((uint64_t)s_unix_sec >> 32));
+    put_u32(&out[32], s_frames);
+    put_u32(&out[36], gbc_mix_acc());
+    put_u32(&out[40], rom_stamp());
+    off = GBC_STATE_HDR;
+    memcpy(&out[off], snap, sizeof(*snap));
+    off += (uint32_t)sizeof(*snap);
+    memcpy(&out[off], s_apu, sizeof(*s_apu));
+    off += (uint32_t)sizeof(*s_apu);
+    if ( (0U < s_priv.ram_len) && (NULL != s_priv.ram) )
+    {
+        memcpy(&out[off], s_priv.ram, s_priv.ram_len);
+        off += s_priv.ram_len;
+    }
+    gbc_free(snap);
+    if ( NULL != written )
+    {
+        *written = off;
+    }
+    ok = true;
+    return ok;
+}
+
+bool gbc_core_state_load(const uint8_t *in, uint32_t len)
+{
+    uint32_t const need = gbc_core_state_bytes();
+    uint32_t off = 0U;
+    uint64_t clock = 0U;
+    bool ok = false;
+
+    if ( !s_ready || (NULL == in) || (need > len) || (0U == need) )
+    {
+        return false;
+    }
+    if ( (GBC_STATE_MAGIC != get_u32(&in[0]))
+        || (GBC_STATE_VERSION != get_u32(&in[4]))
+        || (s_priv.rom_len != get_u32(&in[8]))
+        || (s_priv.ram_len != get_u32(&in[12]))
+        || ((uint32_t)sizeof(struct gb_s) != get_u32(&in[16]))
+        || ((uint32_t)sizeof(struct minigb_apu_ctx) != get_u32(&in[20]))
+        || (rom_stamp() != get_u32(&in[40])) )
+    {
+        GBC_LOG("savestate refused: header does not match this cartridge");
+        return false;
+    }
+    clock = (uint64_t)get_u32(&in[24]) | ((uint64_t)get_u32(&in[28]) << 32);
+    s_unix_sec = (int64_t)clock;
+    s_frames = get_u32(&in[32]);
+    gbc_mix_set_acc(get_u32(&in[36]));
+    off = GBC_STATE_HDR;
+    memcpy(s_gb, &in[off], sizeof(*s_gb));
+    off += (uint32_t)sizeof(*s_gb);
+    memcpy(s_apu, &in[off], sizeof(*s_apu));
+    off += (uint32_t)sizeof(*s_apu);
+    if ( (0U < s_priv.ram_len) && (NULL != s_priv.ram) )
+    {
+        memcpy(s_priv.ram, &in[off], s_priv.ram_len);
+        s_dirty = true;
+    }
+    bind_callbacks();
+    ok = true;
+    return ok;
 }

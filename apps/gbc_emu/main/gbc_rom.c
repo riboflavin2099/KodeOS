@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /**
  * @file gbc_rom.c
- * @brief Read a ROM from sd/gbc into PSRAM and publish it to the frame task.
+ * @brief Scan sd/gbc, read a ROM into PSRAM and publish it to the frame task.
  *
  * kode_file_read_bytes() stops at 4 MiB. An MBC5 image is 8 MiB, so this
  * file uses kode_file_read_at() in 32 KiB windows, which is the size
  * AO_Storage moves in one request.
+ *
+ * A listing page holds KODE_FILE_LIST_MAX names. The scan walks every page
+ * with kode_file_list_from() so a folder of more than 24 files is complete.
  */
 #include "gbc_rom.h"
 
@@ -29,6 +32,9 @@
 /** @brief 0 until the image is fully in PSRAM, then 1. */
 static atomic_uint s_published = 0U;
 
+/** @brief 0 until a scan has finished, then 1. */
+static atomic_uint s_scanned = 0U;
+
 /** @brief The image. Read by the frame task only after s_published is 1. */
 static uint8_t *s_rom = NULL;
 
@@ -44,49 +50,11 @@ static uint32_t s_ram_len = 0U;
 /** @brief File name of the published ROM, for the save path. */
 static char s_name[KODE_FILE_NAME_MAX];
 
-/**
- * @brief ASCII lower case, for the extension check. Other bytes pass through.
- * @param c The character.
- * @return The lower case letter, or c.
- */
-static char lower_ascii(char c)
-{
-    char out = c;
+/** @brief File name the next load job will open. */
+static char s_ask[KODE_FILE_NAME_MAX];
 
-    if ( ('A' <= c) && ('Z' >= c) )
-    {
-        out = (char)(c + ('a' - 'A'));
-    }
-    return out;
-}
-
-/**
- * @brief Whether name ends with suf, ignoring ASCII case.
- * @param name The file name.
- * @param suf  The suffix, including the dot.
- * @return true on a match.
- */
-static bool suffix_is(const char *name, const char *suf)
-{
-    size_t const n = strlen(name);
-    size_t const m = strlen(suf);
-    bool match = false;
-
-    if ( m <= n )
-    {
-        size_t i = 0U;
-
-        match = true;
-        for ( i = 0U; m > i; i++ )
-        {
-            if ( lower_ascii(name[(n - m) + i]) != lower_ascii(suf[i]) )
-            {
-                match = false;
-            }
-        }
-    }
-    return match;
-}
+/** @brief Catalogue filled by the scan job. */
+static gbc_picker_t s_catalog;
 
 /**
  * @brief Join sd/gbc and a file name.
@@ -105,30 +73,6 @@ static bool rom_path(const char *name, char *out, uint32_t cap)
         ok = true;
     }
     return ok;
-}
-
-/**
- * @brief The first .gb or .gbc name in one listing page.
- * @param list The page.
- * @return The name, or NULL. Points into the listing.
- */
-static const char *first_rom(const kode_file_list_t *list)
-{
-    const char *found = NULL;
-    uint32_t i = 0U;
-
-    for ( i = 0U; list->count > i; i++ )
-    {
-        kode_file_entry_t const *ent = &list->entries[i];
-
-        if ( !ent->is_folder
-            && (suffix_is(ent->name, ".gbc") || suffix_is(ent->name, ".gb")) )
-        {
-            found = ent->name;
-            break;
-        }
-    }
-    return found;
 }
 
 /**
@@ -181,10 +125,91 @@ static uint8_t *read_image(const char *path, const gbc_header_t *hdr, uint32_t *
     return buf;
 }
 
-kode_status_t gbc_rom_boot_job(void *arg, uint32_t *value)
+/**
+ * @brief Drop the published image. Caller holds no reader.
+ */
+static void drop_image(void)
 {
-    const kode_file_list_t *list = NULL;
-    const char *name = NULL;
+    atomic_store_explicit(&s_published, 0U, memory_order_release);
+    if ( NULL != s_rom )
+    {
+        heap_caps_free(s_rom);
+        s_rom = NULL;
+    }
+    if ( NULL != s_ram )
+    {
+        heap_caps_free(s_ram);
+        s_ram = NULL;
+    }
+    s_rom_len = 0U;
+    s_ram_len = 0U;
+    memset(s_name, 0, sizeof(s_name));
+}
+
+void gbc_rom_ask(const char *name)
+{
+    memset(s_ask, 0, sizeof(s_ask));
+    if ( (NULL != name) && ('\0' != name[0]) )
+    {
+        memcpy(s_ask, name, sizeof(s_ask) - 1U);
+    }
+}
+
+kode_status_t gbc_rom_scan_job(void *arg, uint32_t *value)
+{
+    uint32_t skip = 0U;
+    bool more = true;
+    kode_status_t rc = KODE_OK;
+
+    (void)arg;
+    if ( NULL == value )
+    {
+        return KODE_DENIED;
+    }
+    *value = 0U;
+    atomic_store_explicit(&s_scanned, 0U, memory_order_release);
+    gbc_picker_reset(&s_catalog);
+    while ( more )
+    {
+        const kode_file_list_t *list = kode_file_list_from(GBC_ROM_DIR, skip);
+        uint32_t i = 0U;
+
+        if ( (NULL == list) || (0U == list->count) )
+        {
+            more = false;
+        }
+        else
+        {
+            for ( i = 0U; list->count > i; i++ )
+            {
+                kode_file_entry_t const *ent = &list->entries[i];
+
+                if ( !ent->is_folder )
+                {
+                    (void)gbc_picker_add(&s_catalog, ent->name, ent->size);
+                }
+            }
+            skip += list->count;
+            more = list->more;
+        }
+    }
+    *value = s_catalog.count;
+    atomic_store_explicit(&s_scanned, 1U, memory_order_release);
+    if ( s_catalog.truncated )
+    {
+        KLOG_W(TAG, "kept the first %u ROMs of %s",
+               (unsigned)s_catalog.count, GBC_ROM_DIR);
+    }
+    else
+    {
+        KLOG_I(TAG, "scan %s: %u ROM(s)", GBC_ROM_DIR, (unsigned)s_catalog.count);
+    }
+    return rc;
+}
+
+kode_status_t gbc_rom_load_job(void *arg, uint32_t *value)
+{
+    const char *name = s_ask;
     char path[KODE_FILE_PATH_MAX];
     uint8_t lead[GBC_HEADER_MIN_BYTES];
     uint32_t got = 0U;
@@ -195,100 +220,107 @@ kode_status_t gbc_rom_boot_job(void *arg, uint32_t *value)
     (void)arg;
     if ( NULL == value )
     {
-        rc = KODE_DENIED;
+        return KODE_DENIED;
     }
-    else
+    *value = 0U;
+    drop_image();
+    if ( ('\0' == name[0]) || !rom_path(name, path, sizeof(path)) )
     {
-        *value = 0U;
-        list = kode_file_list(GBC_ROM_DIR);
-        name = first_rom(list);
-        if ( NULL == name )
+        KLOG_W(TAG, "ROM path does not fit: %s", name);
+        return KODE_DENIED;
+    }
+    st = kode_file_status(path);
+    if ( !st.exists || st.is_folder || (GBC_HEADER_MIN_BYTES > st.size) )
+    {
+        KLOG_W(TAG, "ROM is not a file long enough to hold a header");
+        return KODE_ERROR;
+    }
+    if ( !kode_file_read_at(path, 0U, lead, sizeof(lead), &got)
+        || (sizeof(lead) != got)
+        || !gbc_header_parse(lead, got, &hdr) )
+    {
+        KLOG_W(TAG, "ROM header was refused");
+        return KODE_ERROR;
+    }
+    if ( hdr.rom_bytes > st.size )
+    {
+        KLOG_W(TAG, "ROM file is %u bytes; the header says %u",
+               (unsigned)st.size, (unsigned)hdr.rom_bytes);
+        return KODE_ERROR;
+    }
+    {
+        uint32_t rom_len = 0U;
+        uint8_t *image = read_image(path, &hdr, &rom_len);
+        uint8_t *ram = NULL;
+        int64_t saved_clock = -1;
+        int64_t live_clock = kode_time_unix();
+        unsigned cgb = 0U;
+        unsigned rtc = 0U;
+
+        if ( NULL == image )
         {
-            if ( list->more )
-            {
-                KLOG_W(TAG, "no ROM in the first %u names of %s",
-                       (unsigned)list->count, GBC_ROM_DIR);
-            }
-            else
-            {
-                KLOG_I(TAG, "no ROM in %s", GBC_ROM_DIR);
-            }
+            rc = KODE_NO_RESOURCES;
         }
-        else if ( !rom_path(name, path, sizeof(path)) )
+        else if ( KODE_OK != gbc_save_load(name, hdr.ram_bytes, &ram, &saved_clock) )
         {
-            KLOG_W(TAG, "ROM path does not fit: %s", name);
-            rc = KODE_DENIED;
+            heap_caps_free(image);
+            rc = KODE_ERROR;
         }
         else
         {
-            st = kode_file_status(path);
-            if ( !st.exists || st.is_folder || (GBC_HEADER_MIN_BYTES > st.size) )
+            if ( (0 > saved_clock) && (0 <= live_clock) )
             {
-                KLOG_W(TAG, "ROM is not a file long enough to hold a header");
-                rc = KODE_ERROR;
+                saved_clock = live_clock;
             }
-            else if ( !kode_file_read_at(path, 0U, lead, sizeof(lead), &got)
-                     || (sizeof(lead) != got)
-                     || !gbc_header_parse(lead, got, &hdr) )
+            gbc_core_set_clock(saved_clock);
+            s_ram = ram;
+            s_ram_len = hdr.ram_bytes;
+            memset(s_name, 0, sizeof(s_name));
+            memcpy(s_name, name, sizeof(s_name) - 1U);
+            s_rom = image;
+            s_rom_len = rom_len;
+            atomic_store_explicit(&s_published, 1U, memory_order_release);
+            *value = rom_len;
+            if ( hdr.cgb_capable )
             {
-                KLOG_W(TAG, "ROM header was refused");
-                rc = KODE_ERROR;
+                cgb = 1U;
             }
-            else if ( hdr.rom_bytes > st.size )
+            if ( hdr.has_rtc )
             {
-                KLOG_W(TAG, "ROM file is %u bytes; the header says %u",
-                       (unsigned)st.size, (unsigned)hdr.rom_bytes);
-                rc = KODE_ERROR;
+                rtc = 1U;
             }
-            else
-            {
-                uint32_t rom_len = 0U;
-                uint8_t *image = read_image(path, &hdr, &rom_len);
-                uint8_t *ram = NULL;
-                int64_t saved_clock = -1;
-                int64_t live_clock = kode_time_unix();
-                unsigned cgb = 0U;
-                unsigned rtc = 0U;
-
-                if ( NULL == image )
-                {
-                    rc = KODE_NO_RESOURCES;
-                }
-                else if ( KODE_OK != gbc_save_load(name, hdr.ram_bytes, &ram, &saved_clock) )
-                {
-                    heap_caps_free(image);
-                    rc = KODE_ERROR;
-                }
-                else
-                {
-                    if ( (0 > saved_clock) && (0 <= live_clock) )
-                    {
-                        saved_clock = live_clock;
-                    }
-                    gbc_core_set_clock(saved_clock);
-                    s_ram = ram;
-                    s_ram_len = hdr.ram_bytes;
-                    memset(s_name, 0, sizeof(s_name));
-                    strncpy(s_name, name, sizeof(s_name) - 1U);
-                    s_rom = image;
-                    s_rom_len = rom_len;
-                    atomic_store_explicit(&s_published, 1U, memory_order_release);
-                    *value = rom_len;
-                    if ( hdr.cgb_capable )
-                    {
-                        cgb = 1U;
-                    }
-                    if ( hdr.has_rtc )
-                    {
-                        rtc = 1U;
-                    }
-                    KLOG_I(TAG, "loaded %s \"%s\" %u bytes, cgb %u, rtc %u",
-                           name, hdr.title, (unsigned)rom_len, cgb, rtc);
-                }
-            }
+            KLOG_I(TAG, "loaded %s \"%s\" %u bytes, cgb %u, rtc %u",
+                   name, hdr.title, (unsigned)rom_len, cgb, rtc);
         }
     }
     return rc;
+}
+
+kode_status_t gbc_rom_unload_job(void *arg, uint32_t *value)
+{
+    (void)arg;
+    drop_image();
+    if ( NULL != value )
+    {
+        *value = 0U;
+    }
+    KLOG_I(TAG, "ROM unloaded");
+    return KODE_OK;
+}
+
+void gbc_rom_catalog(gbc_picker_t *picker)
+{
+    if ( NULL != picker )
+    {
+        *picker = s_catalog;
+        picker->cursor = 0U;
+        picker->scroll = 0U;
+    }
+}
+
+bool gbc_rom_scanned(void)
+{
+    return (0U != atomic_load_explicit(&s_scanned, memory_order_acquire));
 }
 
 const uint8_t *gbc_rom_data(uint32_t *len)

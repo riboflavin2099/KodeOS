@@ -15,6 +15,16 @@ void gbc_mix_reset(void)
     s_acc = 0U;
 }
 
+uint32_t gbc_mix_acc(void)
+{
+    return s_acc;
+}
+
+void gbc_mix_set_acc(uint32_t acc)
+{
+    s_acc = acc;
+}
+
 uint32_t gbc_mix_push(const int16_t *stereo, uint32_t n_in,
                       int16_t *mono, uint32_t cap)
 {
