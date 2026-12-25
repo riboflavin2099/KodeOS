@@ -271,3 +271,125 @@ kode_status_t gbc_save_store(const char *rom_name, const uint8_t *ram,
     }
     return rc;
 }
+
+/**
+ * @brief Build sd/gbc/states/<stem>_slotN.state.
+ */
+static bool state_path(const char *rom_name, uint8_t slot, char *out, uint32_t cap)
+{
+    char stem[KODE_FILE_NAME_MAX];
+    int wrote = 0;
+    bool ok = false;
+
+    stem_of(rom_name, stem, sizeof(stem));
+    wrote = snprintf(out, cap, "%s/%s_slot%u.state",
+                     GBC_STATE_DIR, stem, (unsigned)slot);
+    if ( (0 < wrote) && ((uint32_t)wrote < cap) )
+    {
+        ok = true;
+    }
+    return ok;
+}
+
+kode_status_t gbc_state_store(const char *rom_name, uint8_t slot,
+                              const uint8_t *blob, uint32_t len)
+{
+    char path[KODE_FILE_PATH_MAX];
+    kode_status_t rc = KODE_DENIED;
+
+    if ( (NULL == rom_name) || ('\0' == rom_name[0]) || (NULL == blob) || (0U == len)
+        || (GBC_STATE_SLOTS <= slot) )
+    {
+        KLOG_W(TAG, "state store refused: bad argument");
+    }
+    else if ( !ensure_folder("sd/gbc") || !ensure_folder(GBC_STATE_DIR) )
+    {
+        KLOG_W(TAG, "state folder is not on the card");
+        rc = KODE_ERROR;
+    }
+    else if ( !state_path(rom_name, slot, path, sizeof(path)) )
+    {
+        KLOG_W(TAG, "state path does not fit");
+    }
+    else if ( !kode_file_write_bytes(path, blob, len) )
+    {
+        KLOG_W(TAG, "state write failed");
+        rc = KODE_ERROR;
+    }
+    else
+    {
+        KLOG_I(TAG, "wrote %s (%u bytes)", path, (unsigned)len);
+        rc = KODE_OK;
+    }
+    return rc;
+}
+
+kode_status_t gbc_state_load(const char *rom_name, uint8_t slot,
+                             uint8_t *blob, uint32_t cap, uint32_t *got)
+{
+    char path[KODE_FILE_PATH_MAX];
+    kode_file_status_t st;
+    kode_status_t rc = KODE_DENIED;
+
+    if ( NULL != got )
+    {
+        *got = 0U;
+    }
+    if ( (NULL == rom_name) || ('\0' == rom_name[0]) || (NULL == blob) || (0U == cap)
+        || (NULL == got) || (GBC_STATE_SLOTS <= slot) )
+    {
+        KLOG_W(TAG, "state load refused: bad argument");
+        return rc;
+    }
+    if ( !state_path(rom_name, slot, path, sizeof(path)) )
+    {
+        KLOG_W(TAG, "state path does not fit");
+        return rc;
+    }
+    st = kode_file_status(path);
+    if ( !st.exists || st.is_folder || (0U == st.size) )
+    {
+        KLOG_W(TAG, "no state at %s", path);
+        return KODE_ERROR;
+    }
+    if ( st.size > cap )
+    {
+        KLOG_W(TAG, "state file is %u bytes; the buffer is %u",
+               (unsigned)st.size, (unsigned)cap);
+        return KODE_ERROR;
+    }
+    {
+        uint32_t off = 0U;
+        bool ok = true;
+
+        while ( ok && (off < st.size) )
+        {
+            uint32_t window = 32768U;
+            uint32_t n = 0U;
+
+            if ( (st.size - off) < window )
+            {
+                window = st.size - off;
+            }
+            if ( !kode_file_read_at(path, off, &blob[off], window, &n) || (0U == n) )
+            {
+                KLOG_W(TAG, "state read failed at %u", (unsigned)off);
+                ok = false;
+            }
+            else
+            {
+                off += n;
+            }
+        }
+        if ( ok )
+        {
+            *got = off;
+            rc = KODE_OK;
+        }
+        else
+        {
+            rc = KODE_ERROR;
+        }
+    }
+    return rc;
+}

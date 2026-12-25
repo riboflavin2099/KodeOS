@@ -5,3 +5,7 @@ sdkconfig.old
 dependencies.lock
 .DS_Store
 *.swp
+host/test_run
+host/test_header
+host/test_ui
+host/*.ppm

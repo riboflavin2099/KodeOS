@@ -33,6 +33,9 @@ extern "C" {
 /** @brief Left edge of the Select zone. */
 #define GBC_TOUCH_SELECT_X  (GBC_TOUCH_START_X + GBC_TOUCH_BTN_W + GBC_TOUCH_GAP)
 
+/** @brief Height of the menu tap zone at the top of the glass. */
+#define GBC_TOUCH_MENU_H  48
+
 /* ---- The pad ---- */
 
 /**
@@ -52,6 +55,10 @@ typedef struct {
     bool b;       /**< Bottom button, level only. */
     bool start;   /**< Finger in the Start zone. */
     bool select;  /**< Finger in the Select zone. */
+    bool finger;  /**< A finger is on the glass. */
+    bool menu;    /**< Finger in the top menu zone. */
+    int16_t tx;   /**< Finger x while finger is true. */
+    int16_t ty;   /**< Finger y while finger is true. */
 } gbc_pad_t;
 
 /* ---- Calls ---- */

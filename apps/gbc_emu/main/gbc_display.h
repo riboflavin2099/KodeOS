@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /**
  * @file gbc_display.h
- * @brief Scale a 160x144 frame onto the 410x502 panel.
+ * @brief Scale a 160x144 frame onto the 410x502 panel, and draw the picker and menu.
  */
 #ifndef GBC_DISPLAY_H_
 #define GBC_DISPLAY_H_
@@ -10,6 +10,8 @@
 #include <stdint.h>
 
 #include "gbc_input.h"
+#include "gbc_list.h"
+#include "gbc_menu.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +31,18 @@ extern "C" {
 /** @brief Pixels in one 160x144 RGB565 frame. */
 #define GBC_LCD_PIXELS (GBC_LCD_W * GBC_LCD_H)
 
+/** @brief Top of the 2x picture. The band above it is the menu tap zone. */
+#define GBC_VIEW_Y  48U
+
+/** @brief First picker row, in glass pixels. */
+#define GBC_PICKER_LIST_Y  56
+
+/** @brief Height of one picker or menu row. */
+#define GBC_UI_ROW_H  40
+
+/** @brief First menu row, in glass pixels. */
+#define GBC_MENU_LIST_Y  72
+
 /* ---- Calls ---- */
 
 /**
@@ -47,6 +61,22 @@ extern "C" {
  * @return true when a frame was queued to the panel.
  */
 bool gbc_display_present(const uint16_t *lcd, const gbc_pad_t *pad);
+
+/**
+ * @brief Draw the paused game with the in-game menu over it.
+ * @param lcd  The last guest frame.
+ * @param menu The open menu.
+ * @return true when a frame was queued.
+ */
+bool gbc_display_present_menu(const uint16_t *lcd, const gbc_menu_t *menu);
+
+/**
+ * @brief Draw the ROM picker, or a status line while a job runs.
+ * @param picker The catalogue and cursor. NULL draws only the status.
+ * @param status A short line under the title. NULL is omitted.
+ * @return true when a frame was queued.
+ */
+bool gbc_display_present_picker(const gbc_picker_t *picker, const char *status);
 
 #ifdef __cplusplus
 }

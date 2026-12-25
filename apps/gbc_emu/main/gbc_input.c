@@ -47,8 +47,15 @@ void gbc_input_read(gbc_pad_t *out)
         out->b = keys.bottom;
         out->start = false;
         out->select = false;
+        out->finger = finger;
+        out->menu = false;
+        out->tx = 0;
+        out->ty = 0;
         if ( finger )
         {
+            out->tx = x;
+            out->ty = y;
+            out->menu = in_rect(x, y, 0, 0, 410, GBC_TOUCH_MENU_H);
             out->start = in_rect(x, y, GBC_TOUCH_START_X, GBC_TOUCH_START_Y,
                                  GBC_TOUCH_BTN_W, GBC_TOUCH_BTN_H);
             out->select = in_rect(x, y, GBC_TOUCH_SELECT_X, GBC_TOUCH_START_Y,

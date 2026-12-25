@@ -51,6 +51,41 @@ kode_status_t gbc_save_load(const char *rom_name, uint32_t ram_bytes,
 kode_status_t gbc_save_store(const char *rom_name, const uint8_t *ram,
                              uint32_t ram_bytes, int64_t unix_sec);
 
+/** @brief Folder the savestate files live in. */
+#define GBC_STATE_DIR  "sd/gbc/states"
+
+/** @brief Savestate slots, numbered 0 to 3. */
+#define GBC_STATE_SLOTS  4U
+
+/**
+ * @brief Write a savestate blob to sd/gbc/states/<stem>_slotN.state.
+ *
+ * Blocks. Creates sd/gbc and sd/gbc/states when they are missing.
+ *
+ * @param rom_name The ROM's file name.
+ * @param slot     0 .. 3.
+ * @param blob     The bytes from gbc_core_state_save().
+ * @param len      Bytes at blob.
+ * @return KODE_OK, or an error.
+ */
+kode_status_t gbc_state_store(const char *rom_name, uint8_t slot,
+                              const uint8_t *blob, uint32_t len);
+
+/**
+ * @brief Read a savestate blob from sd/gbc/states/<stem>_slotN.state.
+ *
+ * Blocks. A missing file is KODE_ERROR.
+ *
+ * @param rom_name The ROM's file name.
+ * @param slot     0 .. 3.
+ * @param blob     Buffer that receives the file.
+ * @param cap      Bytes of blob.
+ * @param got      Receives the bytes read.
+ * @return KODE_OK, or an error.
+ */
+kode_status_t gbc_state_load(const char *rom_name, uint8_t slot,
+                             uint8_t *blob, uint32_t cap, uint32_t *got);
+
 #ifdef __cplusplus
 }
 #endif

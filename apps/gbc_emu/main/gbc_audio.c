@@ -1,30 +1,91 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /**
  * @file gbc_audio.c
- * @brief Placeholder for the 48 kHz mono stream. Silence until the APU is linked.
+ * @brief Feed the app AO's codec stream. The frame task is the one writer.
+ *
+ * kode_sys_audio_stream_open() is the app AO's call. This file only writes
+ * after that open has been answered KODE_OK. The C5, which enables the
+ * speaker amplifier, is reset and left running because this app links
+ * AO_Audio and does not link AO_Radio. The first part of a second can be
+ * quiet while that boot finishes.
  */
 #include "gbc_audio.h"
 
+#include "app_ao.h"
 #include "kode_log.h"
+#include "kode_sys.h"
 
 /** @brief This file's log tag. */
 #define TAG "gbc.audio"
 
-/** @brief So the refusal is logged once, not once a frame. */
-static bool s_said = false;
+/** @brief True once AUDIO_STREAM_OPEN_RSP_SIG said the ring is playing. */
+static bool s_open = false;
+
+/** @brief So the closed-stream line is logged once. */
+static bool s_said_closed = false;
+
+/** @brief Frames that did not reach the ring. */
+static uint32_t s_dropped = 0U;
 
 kode_status_t gbc_audio_open(void)
 {
-    if ( !s_said )
+    KLOG_I(TAG, "speaker stream requested, %u Hz mono, volume %u",
+           (unsigned)GBC_AUDIO_RATE_HZ, (unsigned)GBC_AUDIO_VOLUME);
+    return KODE_OK;
+}
+
+void gbc_audio_on_stream(kode_status_t rc)
+{
+    if ( KODE_OK == rc )
     {
-        KLOG_I(TAG, "speaker stream not opened; frames will be dropped");
-        s_said = true;
+        s_open = true;
+        s_said_closed = false;
+        KLOG_I(TAG, "speaker stream open");
     }
-    return KODE_DENIED;
+    else
+    {
+        s_open = false;
+        KLOG_W(TAG, "speaker stream refused, status %u", (unsigned)rc);
+    }
 }
 
 void gbc_audio_write(const int16_t *frames, size_t n)
 {
-    (void)frames;
-    (void)n;
+    size_t taken = 0U;
+    kode_status_t rc = KODE_DENIED;
+
+    if ( (NULL == frames) || (0U == n) )
+    {
+        return;
+    }
+    if ( !s_open )
+    {
+        s_dropped += (uint32_t)n;
+        if ( !s_said_closed )
+        {
+            KLOG_I(TAG, "speaker stream not open yet; frames dropped until it is");
+            s_said_closed = true;
+        }
+        return;
+    }
+    rc = kode_sys_audio_stream_write(AO_App, frames, n,
+                                     KODE_SYS_AUDIO_CHANNELS_MONO, &taken);
+    if ( taken > n )
+    {
+        taken = n;
+    }
+    if ( taken < n )
+    {
+        s_dropped += (uint32_t)(n - taken);
+    }
+    if ( KODE_DENIED == rc )
+    {
+        s_open = false;
+        KLOG_W(TAG, "speaker stream write refused; later frames dropped");
+    }
+}
+
+uint32_t gbc_audio_dropped(void)
+{
+    return s_dropped;
 }
